@@ -10,11 +10,25 @@ function generateRoutingNumber(): string {
   return String(Math.floor(100_000_000 + Math.random() * 900_000_000))
 }
 
+/** Ensure the routing_number column exists — safe to call on every request. */
+async function ensureRoutingNumberColumn() {
+  try {
+    await db.execute(sql`
+      ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS routing_number TEXT NOT NULL DEFAULT ''
+    `)
+  } catch {
+    // Column already exists or DB doesn't support IF NOT EXISTS — ignore
+  }
+}
+
 export async function GET(request: Request) {
   try {
     const userId = await getUserId(request)
 
-    // Check admin — try is_admin column first, fall back to email check
+    // Make sure the column exists in the live DB (no-op if already there)
+    await ensureRoutingNumberColumn()
+
+    // Check admin
     let isAdmin = false
     try {
       const adminResult = await db.execute(
@@ -31,7 +45,6 @@ export async function GET(request: Request) {
       } catch {}
     }
 
-    // Then try to get profile data (might not exist for admin)
     const result = await db.execute(sql`
       SELECT account_id, routing_number, pin_hash, referral_code, phone, avatar_url
       FROM user_profiles
@@ -43,7 +56,7 @@ export async function GET(request: Request) {
       | undefined
 
     if (!row) {
-      // Auto-create a profile if missing
+      // New user — create profile with routing number
       const accountId = String(Math.floor(1_000_000_000 + Math.random() * 9_000_000_000))
       const routingNumber = generateRoutingNumber()
       const referralCode = userId.slice(0, 8).toUpperCase()
@@ -54,9 +67,7 @@ export async function GET(request: Request) {
           VALUES (${userId}, ${accountId}, ${routingNumber}, ${referralCode})
           ON CONFLICT (user_id) DO NOTHING
         `)
-      } catch {
-        // Table might not exist — return with generated values anyway
-      }
+      } catch {}
 
       return NextResponse.json({
         accountId,
@@ -69,25 +80,26 @@ export async function GET(request: Request) {
       })
     }
 
-    // If routing_number is blank (existing account before this feature), generate and persist one now
+    // Existing user — generate routing number if blank and persist it
     let routingNumber = row.routing_number
     if (!routingNumber) {
       routingNumber = generateRoutingNumber()
       try {
         await db.execute(sql`
-          UPDATE user_profiles SET routing_number = ${routingNumber}, updated_at = now()
+          UPDATE user_profiles
+          SET routing_number = ${routingNumber}, updated_at = now()
           WHERE user_id = ${userId}
         `)
       } catch {}
     }
 
     return NextResponse.json({
-      accountId:    row.account_id,
+      accountId:     row.account_id,
       routingNumber,
-      pinSet:       !!row.pin_hash,
-      referralCode: row.referral_code,
-      phone:        row.phone,
-      avatarUrl:    row.avatar_url,
+      pinSet:        !!row.pin_hash,
+      referralCode:  row.referral_code,
+      phone:         row.phone,
+      avatarUrl:     row.avatar_url,
       isAdmin,
     })
   } catch (err) {
@@ -99,23 +111,23 @@ export async function GET(request: Request) {
       const isAdmin = (adminResult.rows[0] as { is_admin: boolean } | undefined)?.is_admin ?? false
 
       return NextResponse.json({
-        accountId:    '',
+        accountId:     '',
         routingNumber: '',
-        pinSet:       false,
-        referralCode: '',
-        phone:        null,
-        avatarUrl:    null,
+        pinSet:        false,
+        referralCode:  '',
+        phone:         null,
+        avatarUrl:     null,
         isAdmin,
       })
     } catch {
       return NextResponse.json({
-        accountId:    '',
+        accountId:     '',
         routingNumber: '',
-        pinSet:       false,
-        referralCode: '',
-        phone:        null,
-        avatarUrl:    null,
-        isAdmin:      false,
+        pinSet:        false,
+        referralCode:  '',
+        phone:         null,
+        avatarUrl:     null,
+        isAdmin:       false,
       })
     }
   }
